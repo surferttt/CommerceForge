@@ -114,6 +114,16 @@ input::file-selector-button { border: none; background: #e1eee4; color: #255541;
 .file svg { color: var(--jade); width: 22px; height: 22px; }
 .file strong { font-size: 14px; }
 #toast { pointer-events: none; position: fixed; top: 76px; left: 50%; transform: translateX(-50%); background: var(--aside); color: white; padding: 11px 20px; font-size: 14px; text-align: center; width: max-content; max-width: 90vw; border-radius: 10px; z-index: 5; }
+#setup section { padding: 20px 24px 26px; }
+#setup ol { padding-left: 22px; line-height: 1.9; }
+#setup #reason { font-size: 15px; color: var(--jade); }
+#setup #refresh { margin-top: 18px; }
+#importer .permission { display: flex; align-items: flex-start; gap: 9px; font-size: 13px; font-weight: 400; }
+#permit { width: 18px; height: 18px; flex: none; margin: 1px; accent-color: var(--jade); }
+.metadata { margin-left: 0; }
+.metadata label { font-weight: 400; }
+#hint { text-wrap: balance; max-width: 460px; margin-inline: auto; }
+#privacy { text-wrap: balance; }
 @media(max-width: 950px) {
   aside { flex-basis: 225px; padding: 0 14px; }
   :root { --measure: calc(100% - 44px); }

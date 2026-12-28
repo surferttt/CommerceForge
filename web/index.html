@@ -53,14 +53,14 @@
     </div>
     <footer>
       <form id="composer">
-        <textarea id="question" aria-label="输入问题" rows="1" maxlength="512" placeholder="输入商品名称、型号或问题…" required></textarea>
+        <textarea id="question" aria-label="输入问题" rows="1" maxlength="4096" placeholder="输入商品名称、型号或问题…" required></textarea>
         <div class="tools">
           <button type="button" id="attach" aria-label="添加资料"><svg><use href="#add"/></svg>添加资料</button>
           <span id="shortcut">Enter 发送　Shift + Enter 换行</span>
           <button id="send" aria-label="发送问题" disabled><svg><use href="#arrow"/></svg></button>
         </div>
       </form>
-      <small><svg><use href="#lock"/></svg>资料仅保存在本机，回答取自资料原文</small>
+      <small><svg><use href="#lock"/></svg><span id="privacy">百炼问答需授权，可能产生费用</span></small>
     </footer>
   </main>
   <dialog id="vault" aria-labelledby="vaultTitle">
@@ -75,17 +75,39 @@
     <form id="importer" hidden>
       <label for="product">商品名称或型号</label>
       <input id="product" maxlength="80" required autocomplete="off">
+      <details class="metadata"><summary>品牌、型号与品类（选填）</summary>
+        <label for="brand">品牌</label><input id="brand" maxlength="80" autocomplete="off">
+        <label for="model">型号</label><input id="model" maxlength="80" autocomplete="off">
+        <label for="category">品类</label><input id="category" maxlength="80" autocomplete="off">
+      </details>
       <label for="file">资料文件</label>
       <input id="file" type="file" accept=".md,.txt,text/plain,text/markdown" required>
       <p>支持 UTF-8 编码的 TXT 或 Markdown，最多 15 万字。请仅导入有权使用的资料。</p>
       <label for="title">资料标题</label>
       <input id="title" maxlength="100" required autocomplete="off">
+      <label class="permission"><input type="checkbox" id="permit" required><span>我有权将这份资料用于百炼建库和问答，同意发送商品字段、标题、章节和正文片段，并知悉可能产生费用。</span></label>
       <p id="notice" role="alert"></p>
       <div class="row buttons">
         <button type="button" id="cancel">返回资料库</button>
         <button id="submit" class="solid">确认导入</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="setup" aria-labelledby="setupTitle">
+    <div class="bar">
+      <h2 id="setupTitle">配置百炼服务</h2>
+      <button class="icon" id="dismiss" aria-label="关闭配置说明"><svg><use href="#close"/></svg></button>
+    </div>
+    <section>
+      <p id="reason"></p>
+      <ol>
+        <li>在服务器设置百炼密钥、北京兼容地址和业务空间 ID。</li>
+        <li>按安装说明准备本地分词器，核对单价、预算和外发开关。</li>
+        <li>重启服务并刷新。导入和问答需另行确认，可能产生费用。</li>
+      </ol>
+      <p>请勿在提问框中填写密钥。此页面不会代为测试账号或发送资料。</p>
+      <button class="solid" id="refresh">刷新配置状态</button>
+    </section>
   </dialog>
   <div id="toast" role="status" hidden></div>
   <noscript>请启用 JavaScript 使用商品问答。</noscript>

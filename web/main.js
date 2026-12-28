@@ -4,8 +4,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const mobile = matchMedia('(max-width:740px)');
-const storeKey = 'forge:r02:threads';
-let catalog = null, disconnected = false, active, timer;
+const storeKey = 'forge:r02:bailian:threads';
+let catalog = null, disconnected = false, active, timer, service = null;
 let threads = [];
 const fresh = () => ({id: crypto.randomUUID(), turns: [], draft: ''});
 const action = (url, data, options = {}) => fetch(url, {
@@ -128,18 +128,22 @@ function prepare() {
 }
 function availability() {
   const count = catalog?.length;
-  $('state').textContent = disconnected ? '资料库不可用' : count == null ? '连接中' : '本机离线运行';
-  document.querySelector('.status').classList.toggle('ok', count != null);
+  const setup = !!service && !service.ready;
+  $('reason').textContent = service?.reason || '';
+  $('privacy').textContent = setup ? '尚未启用百炼，本机不会发送资料' : '百炼将处理提问与相关资料，可能计费';
+  $('state').textContent = disconnected ? '资料库不可用' : count == null ? '连接中' : setup ? '百炼待配置' : '百炼已配置';
+  document.querySelector('.status').classList.toggle('ok', count != null && !setup);
   $('amount').textContent = count ?? '–';
   $('greeting').textContent = disconnected ? '暂时无法连接资料库' :
-    count === 0 ? '从第一份商品资料开始' : '想了解哪件商品？';
+    setup ? '掌柜智库待配置' : count === 0 ? '从第一份商品资料开始' : '想了解哪件商品？';
   $('hint').textContent = disconnected ? '请检查本机服务和数据库，再重新连接。' :
+    setup ? service.reason + ' 配置完成后即可导入资料并提问。' :
     count === 0 ? '导入说明文档，提问后即可查看原文出处。' :
     count ? '已收录 ' + count + ' 份资料。输入商品名称和问题，查找相关原文。' : '正在读取本机资料库…';
-  $('begin').hidden = !(disconnected || count === 0);
-  $('begin').querySelector('span').textContent = disconnected ? '重新连接' : '导入资料';
-  $('begin').querySelector('svg').toggleAttribute('hidden', disconnected);
-  $('question').placeholder = count === 0 ? '可以先写下问题，导入资料后再发送…' : '输入商品名称、型号或问题…';
+  $('begin').hidden = !(disconnected || setup || count === 0);
+  $('begin').querySelector('span').textContent = disconnected ? '重新连接' : setup ? '查看配置说明' : '导入资料';
+  $('begin').querySelector('svg').toggleAttribute('hidden', disconnected || setup);
+  $('question').placeholder = setup ? '请先在服务器配置百炼服务…' : count === 0 ? '可以先写下问题，导入资料后再发送…' : '输入商品名称、型号或问题…';
   prepare();
 }
 async function checked(response) {
@@ -151,14 +155,16 @@ let latest = 0;
 async function refresh() {
   const current = ++latest;
   try {
-    const response = await checked(await fetch('/documents', {signal: AbortSignal.timeout(12000)}));
-    const docs = await response.json();
+    const [docs, health] = await Promise.all(['/documents','/health'].map(async path =>
+      (await checked(await fetch(path, {signal: AbortSignal.timeout(12000)}))).json()));
     if (current !== latest) return;
     catalog = docs;
+    service = health;
     disconnected = false;
   } catch {
     if (current !== latest) return;
     catalog = null;
+    service = null;
     disconnected = true;
   }
   availability();
@@ -170,7 +176,7 @@ function list() {
   if (disconnected) {
     $('files').append(control('books', '重新连接', refresh));
   } else if (!catalog?.length) {
-    $('files').append(element('p', '', '还没有商品资料。导入后即可在本机检索。'));
+    $('files').append(element('p', '', '百炼资料库为空。导入已授权的商品资料后即可提问。'));
   } else for (const doc of catalog) {
     const row = element('div', 'file');
     const label = element('div');
@@ -179,7 +185,21 @@ function list() {
     $('files').append(row);
   }
 }
+function setupNeeded() {
+  if (!service || service.ready) return false;
+  $('vault').close();
+  $('setup').showModal();
+  return true;
+}
+$('dismiss').onclick = () => $('setup').close();
+$('refresh').onclick = async () => {
+  await refresh();
+  if (disconnected || service?.ready) $('setup').close();
+  else toast('配置尚未就绪');
+};
 function openVault(importing) {
+  if (importing && setupNeeded()) return;
+  $('permit').checked = false;
   $('vaultTitle').textContent = importing ? '导入商品资料' : '商品资料库';
   $('catalog').hidden = importing;
   $('importer').hidden = !importing;
@@ -211,8 +231,9 @@ $('importer').onsubmit = async e => {
     try { content = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer()); }
     catch { throw new Error('无法读取文件，请确认文件使用 UTF-8 编码。'); }
     if (!content.trim() || [...content].length > 150000) throw new Error('正文不能为空或超过 15 万字。');
-    const data = {content, product: $('product').value.trim(), title: $('title').value.trim()};
-    const response = await checked(await action('/documents', data, {signal: AbortSignal.timeout(90000)}));
+    const data = {content, consent: $('permit').checked, brand: $('brand').value.trim(),
+      model: $('model').value.trim(), category: $('category').value.trim(), product: $('product').value.trim(), title: $('title').value.trim()};
+    const response = await checked(await action('/documents', data, {signal: AbortSignal.timeout(4200000)}));
     const result = await response.json();
     $('importer').reset();
     $('vault').close();
@@ -223,6 +244,7 @@ $('importer').onsubmit = async e => {
     $('notice').textContent = err.name === 'Error' ? err.message : '未能确认导入结果，请检查连接和资料库。';
     if (!$('vault').open) toast($('notice').textContent);
   } finally {
+    $('permit').checked = false;
     $('submit').disabled = false;
     $('submit').textContent = '确认导入';
   }
@@ -276,17 +298,18 @@ function render(turn) {
   if (turn.error) {
     article.append(element('p', 'reply failed', turn.error));
     const actions = element('div', 'chips');
-    actions.append(control('arrow', '重试', () => {
+    actions.append(control('arrow', '重新编辑', () => {
       if (active.turns.at(-1)?.pending) return;
-      if (active.turns.at(-1) === turn) { active.turns.pop(); article.remove(); }
-      submit(turn.question);
+      $('question').value = turn.question;
+      prepare();
+      $('question').focus();
     }));
     article.append(actions);
   } else if (turn.pending) {
-    article.append(element('p', 'reply waiting', turn.text || '正在检索本机资料…'));
+    article.append(element('p', 'reply waiting', turn.text || '正在请求百炼并检索资料…'));
   } else {
     const result = turn.result;
-    by.append(element('span', '', {answer:'原文摘录', clarify:'需要确认', abstain:'依据不足'}[result.status]));
+    by.append(element('span', '', {answer:'百炼回答', clarify:'需要确认', abstain:'依据不足'}[result.status]));
     article.append(element('p', 'reply', result.answer));
     evidence(result, article);
   }
@@ -313,7 +336,9 @@ async function readStream(response, update) {
 async function submit(question) {
   if (!question || active.turns.at(-1)?.pending) return;
   if (disconnected) { await refresh(); if (disconnected) return toast('暂时无法连接资料库。'); }
+  if (setupNeeded()) return;
   if (!catalog?.length) { openVault(true); return; }
+  if (!confirm('本次提问会将问题、最近最多 10 条会话消息、商品信息和相关资料片段发送至阿里云百炼，可能计费。确认发送？')) return;
   $('toast').hidden = true;
   const thread = active;
   const turn = {question, pending: true, text: ''};
@@ -326,8 +351,8 @@ async function submit(question) {
   bottom();
   save();
   try {
-    const response = await checked(await action('/query', {arm:'R02', session_id:thread.id, query:question, stream:true},
-      {signal: AbortSignal.timeout(60000)}));
+    const response = await checked(await action('/query', {arm:'R02', consent:true, session_id:thread.id, query:question, stream:true},
+      {signal: AbortSignal.timeout(320000)}));
     turn.result = await readStream(response, delta => {
       turn.text += delta;
       if (active === thread) {

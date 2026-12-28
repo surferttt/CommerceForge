@@ -1,76 +1,131 @@
-# 输入为商品名、资料片段或查询句。
-# 输出为用于本机召回和精排的文本特征。
-# 位置为独立离线特征编码器。
-import math
+# 输入为本地分词器、商品元数据与有权使用的正文。
+# 输出为标题感知的 512 单位片段和受限证据。
+# 位置为建库与问答共用的文本处理。
+import json
+import os
 import re
-import unicodedata
-from collections import Counter
 from functools import lru_cache
-from hashlib import blake2b
+from hashlib import sha256
+from pathlib import Path
+
+from tokenizers import Tokenizer
+
+from .policy import Problem, protect
+
+# 分词器只约束文本长度，向量全部由百炼生成。
+TOKENIZER_SHA256 = "6710678b12670bc442b99edc952c4d996ae309a7020c1fa0096dd245c2faf790"
 
 
-def normal(text):
-    return unicodedata.normalize("NFKC", text).casefold().strip()
-
-
-def terms(text):
-    """连续汉字保留单字和相邻二元组，型号保留整体，避免数字被拆散。"""
-    for match in re.finditer(
-        r"[\u3400-\u9fff]+|[a-z0-9]+(?:[._/-][a-z0-9]+)*", normal(text)
-    ):
-        word = match.group()
-        if "\u3400" <= word[0] <= "\u9fff":
-            yield from word
-            for i in range(len(word) - 1):
-                yield word[i : i + 2]
-        else:
-            yield word
-
-
-@lru_cache(maxsize=8192)
-def feature_id(word):
-    return int.from_bytes(blake2b(word.encode(), digest_size=8).digest(), "big")
-
-
-def encode(text):
-    """符号哈希投影用于余弦检索，非负词频向量用于稀疏内积。"""
-    projected = [0.0] * 1024
-    sparse = Counter()
-    for term, freq in Counter(terms(text)).items():
-        code = feature_id(term)
-        weight = math.log1p(freq) * (1.6 if len(term) > 1 else 1)
-        projected[code % 1024] += weight if code & 1024 else -weight
-        sparse[code % 1_000_000 + 1] += weight
-    if not any(projected):
-        raise ValueError("请提供包含可检索文字的商品名、资料和问题。")
-    dense_text = "[" + ",".join(format(v, ".7g") for v in projected) + "]"
-    # pgvector 文本形式的稀疏坐标从 1 开始。
-    sparse_text = (
-        "{" + ",".join(f"{i}:{v:.7g}" for i, v in sorted(sparse.items())) + "}/1000000"
+@lru_cache(maxsize=1)
+def tokenizer():
+    path = Path(
+        os.environ.get("R02_TOKENIZER")
+        or Path(__file__).resolve().parents[1] / ".state/tokenizer.json"
     )
-    return dense_text, sparse_text
+    try:
+        data = path.read_bytes()
+        if sha256(data).hexdigest() != TOKENIZER_SHA256:
+            raise ValueError
+        engine = Tokenizer.from_str(data.decode("utf-8"))
+        return engine.compile() if hasattr(engine, "compile") else engine
+    except Exception:  # noqa: BLE001 - 分词后端异常可能带有本地文件路径。
+        raise Problem("服务器缺少指定版本的本地分词器或文件校验失败。", 503) from None
+
+
+def count(value):
+    return len(tokenizer().encode(value, add_special_tokens=False).ids)
+
+
+def fit(text, budget, suffix=False):
+    if budget <= 0:
+        return ""
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if count(text[-mid:] if suffix else text[:mid]) <= budget:
+            low = mid
+        else:
+            high = mid - 1
+    if low == 0:
+        return ""
+    return text[-low:] if suffix else text[:low]
+
+
+def windows(lines):
+    buf = ""
+    for line in lines:
+        if count(line) > 512:
+            if buf:
+                yield buf
+                buf = ""
+            while count(line) > 512:
+                part = fit(line, 512)
+                if len(part) > 3000:
+                    raise Problem("单行内容过长，请分段后导入。")
+                yield part
+                overlap = fit(part, 64, True)
+                if len(overlap) >= len(part):
+                    raise Problem("文本无法安全切分。")
+                line = overlap + line[len(part) :]
+        combined = (buf + "\n" + line).strip()
+        if count(combined) > 512:
+            yield buf
+            tail = fit(buf, min(64, 511 - count(line)), True)
+            if (
+                tail
+                and tail != buf
+                and not buf.endswith("\n" + tail)
+                and re.search(r"(?m)^(?:-|\d+[.)、]|步骤)", buf)
+            ):
+                tail = tail.partition("\n")[2]
+            combined = (tail + "\n" + line).strip()
+            if count(combined) > 512:
+                combined = line
+        buf = combined
+    if buf:
+        yield buf
 
 
 def passages(text):
-    """按章节聚合，遇到超长行优先沿句末断开。位置用导入顺序标识。"""
-    section = ""
-    lines = []
-    for line in text.splitlines():
-        line = line.strip()
+    headings, lines = [], []
+    for raw in text.splitlines():
+        line = raw.strip()
         if not line:
             continue
-        heading = re.fullmatch(r"#{1,6}\s+(.{1,100})", line)
-        if heading:
-            if lines:
-                yield section, "\n".join(lines)
-            section, lines = heading[1].strip(), []
+        heading = re.fullmatch(r"(#{1,6})\s+(.+)", line)
+        if not heading:
+            lines.append(line)
             continue
-        for sentence in re.split(r"(?<=[。；！？])", line):
-            for index in range(0, len(sentence), 420):
-                part = sentence[index : index + 420]
-                if lines and len("\n".join(lines)) + len(part) >= 420:
-                    yield section, "\n".join(lines)
-                    lines = []
-                lines.append(part)
-    if lines:
-        yield section, "\n".join(lines)
+        section = " / ".join(t for _, t in headings)
+        for body in windows(lines):
+            yield section, body
+        level = len(heading[1])
+        headings = [item for item in headings if item[0] < level]
+        headings.append((level, heading[2]))
+        lines = []
+    section = " / ".join(t for _, t in headings)
+    for body in windows(lines):
+        yield section, body
+
+
+def view(row):
+    return {
+        k: row[k]
+        for k in ("title", "brand", "model", "category", "section", "content")
+        if row[k]
+    }
+
+
+def context(ranked):
+    selected, units = [], 0
+    for row in ranked:
+        trial = selected + [row]
+        size = count(json.dumps([view(x) for x in trial], ensure_ascii=False))
+        if size <= 4096:
+            selected, units = trial, size
+            if len(selected) == 5:
+                break
+    if not selected:
+        raise Problem("没有符合证据长度限制的片段，未请求生成。")
+    visible = [{key: protect(v) for key, v in view(x).items()} for x in selected]
+    return selected, visible, units

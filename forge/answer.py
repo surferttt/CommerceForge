@@ -1,131 +1,175 @@
-# 输入为提问、最近会话中的商品与本机资料。
-# 输出为精排片段及可逐条对照的原文摘录。
-# 位置为R02 问答流程。
-import re
+# 输入为授权的本轮原问、服务端会话与本机百炼索引。
+# 输出为通过控制头和证据位置校验的增量及终态。
+# 位置为R02 主链，无自动补检和模型回退。
+import json
 from collections import OrderedDict
 from threading import Lock
 from time import monotonic
 
-from .db import lookup
-from .features import normal, terms
+from .db import library, lookup
+from .features import context
+from .policy import INDEX, Problem, check, protect
 
-# 仅记忆有引用的最近商品。进程重启即清空，不记录问题和答案。
 _recent = OrderedDict()
 _guard = Lock()
+_busy = set()
 
 
-def prior(session):
+def begin(session):
     with _guard:
-        name, then = _recent.get(session, ("", 0))
-        return name if monotonic() - then < 3600 else ""
+        check(session not in _busy, "当前会话尚有未完成的提问。", 409)
+        previous, updated = _recent.get(session, ([], 0))
+        _busy.add(session)
+        return previous[-10:] if monotonic() - updated < 3600 else []
 
 
-def remember(session, product):
+def finish(session, history):
     with _guard:
-        _recent[session] = (product, monotonic())
-        _recent.move_to_end(session)
-        if len(_recent) > 256:
-            _recent.popitem(last=False)
+        _busy.discard(session)
+        if history:
+            _recent[session] = (history[-10:], monotonic())
+            _recent.move_to_end(session)
+            while len(_recent) > 256:
+                _recent.popitem(last=False)
 
 
-def keywords(text):
-    cleaned = re.sub(
-        r"请问|请告诉我|这款|这个|它的|是多少|如何|怎么|什么|多久|多少|能否|可以|是否|哪里|哪个|几个|需要",
-        " ",
-        text,
+def unique_object(items):
+    data = dict(items)
+    check(len(data) == len(items), "回答控制头字段重复。")
+    return data
+
+
+def header(buffer, size):
+    check(buffer.startswith("{"), "回答缺少控制头。")
+    try:
+        data, end = json.JSONDecoder(object_pairs_hook=unique_object).raw_decode(buffer)
+    except json.JSONDecodeError:
+        check(len(buffer) <= 4096, "回答控制头过长。")
+        return None
+    check(end <= 4096)
+    tail = buffer[end:]
+    if tail in ("", "\r"):
+        return None
+    check(
+        tail.startswith(("\n", "\r\n"))
+        and set(data) == {"status", "refs", "query"}
+        and data["query"] == "",
+        "回答控制头格式无效。",
     )
-    return {
-        s
-        for s in terms(cleaned)
-        if s not in set("呢吗啊的了它我么请有多是和用在要会啥")
-    }
-
-
-def respond(session, question):
-    # 只对明确承前的问题补商品名，首轮召回后不再改写或补检。
-    text = normal(question)
-    follow = re.match(r"^(那|它|这款|该款|这个|该产品|还有)", text)
-    prefix = prior(session) if follow else ""
-    if re.search(r"[a-z]+[-_]?\d", text):
-        prefix = ""
-    rows, counts = lookup((prefix + " " + text).strip())
-    names = {normal(row["product"]) for row in rows}
-    explicit = sorted((name for name in names if name in text), key=len, reverse=True)
-    product = explicit[0] if explicit else normal(prefix)
-    target = keywords(text.replace(product, " ") if product else text)
-    models = set(re.findall(r"\b[a-z]+[-_]?\d+[a-z0-9]*", text, re.ASCII))
-
-    def quality(row):
-        source = normal(row["product"])
-        passage = normal(row["section"] + " " + row["content"])
-        title = normal(row["title"])
-        if product and source != product:
-            return -1
-        if models and not any(token in set(terms(source)) for token in models):
-            return -1
-        interest = target - set(terms(source))
-        available = set(terms(passage))
-        shared = interest & available
-        if not shared:
-            return 0
-
-        # 对完整词组加权，避免仅有一个常用字就引用整段。
-        def weight(item):
-            return 3 if len(item) > 1 else 1
-
-        coverage = sum(map(weight, shared)) / sum(map(weight, interest))
-        if (
-            not any(len(w) > 1 for w in shared)
-            and len(shared) < 2
-            and len(interest) > 1
-        ):
-            return 0
-        if coverage < 0.24:
-            return 0
-        return coverage + 0.15 * len(interest & set(terms(title))) / len(interest)
-
-    ranked = sorted(((quality(r), r) for r in rows), key=lambda pair: -pair[0])
-    context = [r for _, r in ranked[:5]]
-    best = context[0] if context else None
-    status, answer, cited = (
-        "abstain",
-        "没有找到足以回答的原文。请核对商品名称和问题中的关键词。",
-        [],
+    status, refs = data["status"], data["refs"]
+    check(status in ("answer", "clarify", "abstain"), "模型请求了未允许的操作。")
+    check(
+        isinstance(refs, list)
+        and all(type(i) is int and 0 <= i < size for i in refs)
+        and len(refs) == len(set(refs))
+        and (status != "answer" or refs),
+        "回答缺少有效引用或引用位置无效。",
     )
-    if not context:
-        answer = "资料库为空，请先导入商品资料。"
-    elif len(models) > 1 or (
-        len(explicit) > 1 and any(name not in explicit[0] for name in explicit[1:])
-    ):
-        status, answer = "clarify", "请每次指定一款商品，以便核对原文。"
-    elif ranked[0][0] > 0:
-        if not product and any(
-            score >= ranked[0][0] - 0.03 and other["product_id"] != best["product_id"]
-            for score, other in ranked[1:]
-        ):
-            status, answer = (
-                "clarify",
-                "有多个商品的资料与问题相关，请补充商品名或型号。",
-            )
-        else:
-            status, answer, cited = "answer", best["content"], [best]
-            remember(session, best["product"])
-    return {
-        "status": status,
-        "answer": answer,
-        "citations": [r["chunk_id"] for r in cited],
-        "product_ids": [r["product_id"] for r in cited],
-        "contexts": context,
-        "context_ids": [r["chunk_id"] for r in context],
-        "retrieved_ids": [row["chunk_id"] for _, row in ranked],
-        "trace": {
-            "arm": "R02",
-            "mode": "offline",
-            "routes": counts,
-            "rrf_k": 60,
-            "rerank_candidates_count": len(rows),
-            "top_k": 5,
-            "tools_used": 0,
-            "paid_calls": 0,
-        },
-    }
+    return status, refs, tail.partition("\n")[2]
+
+
+def generate(client, payload):
+    buffer = ""
+    validated = False
+    stream = client.stream(payload)
+    try:
+        for delta in stream:
+            if not validated:
+                buffer += delta
+                parsed = header(buffer, len(payload["evidence"]))
+                if not parsed:
+                    continue
+                status, refs, delta = parsed
+                validated = True
+                yield "decision", {"status": status, "refs": refs}
+            if delta:
+                yield "delta", {"text": delta}
+        check(validated, "回答缺少完整的控制头。")
+    finally:
+        # 控制头失败也读到同一次响应的用量尾帧，不另发请求。
+        for _ in stream:
+            pass
+
+
+def events(client, session, question):
+    history = begin(session)
+    completed = None
+    try:
+        check(library(), "百炼资料库为空，请先导入已获授权的商品资料。", 409)
+        for line in [question] + [m["content"] for m in history]:
+            protect(line, exact=True)
+        yield "progress", {"stage": "rewrite"}
+        info = client.rewrite(question, history)
+        query = info["query"].strip()
+        yield "progress", {"stage": "retrieval"}
+        candidates, routes = lookup(client.embed([query], "query")[0])
+        check(candidates, "未检索到可用片段。", 409)
+        yield "progress", {"stage": "rerank"}
+        ranked = client.rank(query, candidates)
+        selected, visible, units = context(ranked)
+        payload = {
+            "question": question,
+            "history": history,
+            "analysis": info,
+            "tools": [],
+            "evidence": visible,
+        }
+        answer = []
+        decision = None
+        for kind, data in generate(client, payload):
+            if kind == "decision":
+                decision = data
+                yield "decision", {"status": decision["status"]}
+            else:
+                text = data["text"] if answer else data["text"].lstrip()
+                if text:
+                    answer.append(text)
+                    yield "delta", {"text": text}
+        check(decision and answer, "模型未返回正文。")
+        cited = [selected[i] for i in decision["refs"]]
+        refs = [c["chunk_id"] for c in cited]
+        result = {
+            "status": decision["status"],
+            "answer": "".join(answer),
+            "citations": refs,
+            "product_ids": list(dict.fromkeys(c["product_id"] for c in cited)),
+            "contexts": selected,
+            "context_ids": [c["chunk_id"] for c in selected],
+            "retrieved_ids": [r["chunk_id"] for r in ranked],
+            "trace": {
+                "arm": "R02",
+                "mode": "bailian",
+                "index_version": INDEX,
+                "routes": routes,
+                "rrf_k": 60,
+                "rerank_candidates_count": len(ranked),
+                "top_k": 5,
+                "context_tokens": units,
+                "history_count": len(history),
+                "tools_used": 0,
+                "model_requests": client.calls,
+            },
+        }
+        yield "citations", refs
+        completed = history + [
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": result["answer"]},
+        ]
+    finally:
+        finish(session, completed)
+    yield "final", result
+
+
+def safe_events(*args):
+    try:
+        yield from events(*args)
+    except Problem as exc:
+        yield "error", {"detail": str(exc), "code": exc.status}
+    except Exception:  # noqa: BLE001 - SSE 已发头后只允许固定错误消息，不能泄漏异常正文。
+        yield (
+            "error",
+            {
+                "detail": "模型响应或资料库异常，已停止本轮，请检查配置及用量。",
+                "code": 502,
+            },
+        )

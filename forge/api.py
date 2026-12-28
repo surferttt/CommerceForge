@@ -2,7 +2,6 @@
 # 输出为资料状态、流式回答与逐轮引用。
 # 位置为本机 HTTP 接口与独立前端。
 import json
-import os
 from typing import Literal
 
 import psycopg
@@ -14,11 +13,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import VERSION
-from .answer import respond
-from .db import ROOT, ingest, library
-
-if os.getenv("R02_MODE", "offline") != "offline":
-    raise RuntimeError("此版本仅允许离线运行。")
+from .answer import safe_events
+from .bailian import Bailian
+from .db import ROOT, connect, ingest, library
+from .features import tokenizer
+from .policy import INDEX, Problem, Settings, charge_state, check
 
 web = ROOT / "web"
 app = FastAPI(
@@ -68,8 +67,28 @@ async def unavailable(request, exc):
     return error("暂时无法读取资料库，请检查数据库后重试。", 503)
 
 
+@app.exception_handler(Problem)
+async def controlled(request, exc):
+    return error(str(exc), exc.status)
+
+
+def provider(consent):
+    settings = Settings.load()
+    tokenizer()
+    check(
+        consent is True,
+        "此操作会向百炼发送资料或问题并可能计费，请先授权本次调用。",
+        403,
+    )
+    return Bailian(settings)
+
+
 class Document(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    consent: bool = Field(default=False, strict=True)
+    brand: str = Field(default="", max_length=80)
+    model: str = Field(default="", max_length=80)
+    category: str = Field(default="", max_length=80)
     product: str = Field(min_length=1, max_length=80)
     title: str = Field(min_length=1, max_length=100)
     content: str = Field(min_length=1, max_length=150000)
@@ -77,8 +96,9 @@ class Document(BaseModel):
 
 class RequestTurn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    consent: bool = Field(default=False, strict=True)
     session_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,96}$")
-    query: str = Field(min_length=1, max_length=512)
+    query: str = Field(min_length=1, max_length=4096)
     arm: Literal["R02"] = "R02"
     top_k: Literal[5] = 5
     stream: bool = True
@@ -92,9 +112,26 @@ def index():
 @app.get("/health")
 def health():
     docs = library()
+    reason = ""
+    try:
+        settings = Settings.load()
+        tokenizer()
+        with connect() as cx:
+            state = charge_state(cx)
+        check(
+            not state["blocked"],
+            "存在进行中或待核对的百炼用量，请稍后刷新或联系管理员。",
+            409,
+        )
+        check(state["total"] < settings.budget, "本机预算已用完。", 409)
+    except Problem as exc:
+        reason = str(exc)
     return {
         "arm": "R02",
-        "mode": "offline",
+        "mode": "bailian",
+        "ready": not reason,
+        "reason": reason,
+        "index_version": INDEX,
         "documents": len(docs),
         "chunks": sum(d["chunks"] for d in docs),
     }
@@ -108,42 +145,37 @@ def documents():
 @app.post("/documents")
 def add(document: Document):
     try:
-        return ingest(document.product, document.title, document.content)
-    except ValueError as exc:
-        return error(str(exc), 400)
+        return ingest(
+            provider(document.consent), **document.model_dump(exclude={"consent"})
+        )
+    except (ValueError, IndexError, KeyError, TypeError, AttributeError, OverflowError):
+        return error("向量响应异常，未写入资料，请检查用量。", 502)
 
 
 def event(kind, payload):
     return f"event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def stream(turn):
-    yield event("progress", {"stage": "retrieval"})
-    try:
-        result = respond(turn.session_id, turn.query)
-    except (ValueError, psycopg.Error):
-        yield event("error", {"detail": "检索失败，请检查问题和资料库连接。"})
-        return
-    yield event("decision", {"status": result["status"]})
-    content = result["answer"]
-    for start in range(0, len(content), 18):
-        yield event("delta", {"text": content[start : start + 18]})
-    yield event("citations", result["citations"])
-    yield event("final", result)
+def stream(source):
+    for name, data in source:
+        yield event(name, data)
 
 
 @app.post("/query")
 def query(turn: RequestTurn):
+    source = safe_events(provider(turn.consent), turn.session_id, turn.query)
     if turn.stream:
         return StreamingResponse(
-            stream(turn),
+            stream(source),
             media_type="text/event-stream",
             headers={"X-Accel-Buffering": "no"},
         )
-    try:
-        return respond(turn.session_id, turn.query)
-    except ValueError as exc:
-        return error(str(exc), 400)
+    for name, data in source:
+        if name == "error":
+            return error(data["detail"], data["code"])
+        if name == "final":
+            return data
+    return error("缺少问答终态。", 502)
 
 
 app.mount("/web", StaticFiles(directory=web), name="web")

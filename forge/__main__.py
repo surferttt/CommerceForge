@@ -42,6 +42,13 @@ def start_database():
                 "db",
             ],
             cwd=ROOT,
+            # Compose 只需端口和本机容器环境，不继承模型凭据。
+            env={
+                k: v
+                for k, v in os.environ.items()
+                if not k.upper().startswith(("OPENAI_", "BAILIAN_", "R02_"))
+                or k.upper() == "R02_PG_PORT"
+            },
             check=True,
         )
     with connect() as db:
@@ -53,8 +60,6 @@ def main():
     parser.add_argument("--init-only", action="store_true", help="仅初始化资料库")
     parser.add_argument("--port", type=int, default=int(os.getenv("R02_PORT", "8188")))
     args = parser.parse_args()
-    if os.getenv("R02_MODE", "offline") != "offline":
-        parser.error("此版本仅允许离线运行。")
     try:
         start_database()
     except (OSError, subprocess.CalledProcessError, psycopg.Error, ValueError) as exc:
