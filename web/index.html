@@ -1,0 +1,93 @@
+<!-- 输入为用户的商品资料和问题。 -->
+<!-- 输出为会话、资料管理与逐轮证据。 -->
+<!-- 位置为掌柜智库首页。 -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#163d38">
+  <title>掌柜智库 · 商品问答</title>
+  <link rel="icon" href="/web/mark.svg">
+  <link rel="stylesheet" href="/web/main.css">
+  <script defer src="/web/main.js"></script>
+</head>
+<body>
+  <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="add" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+    <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" rx="3" width="18" height="16"/><path d="M9 5v14"/></symbol>
+    <symbol id="books" viewBox="0 0 24 24"><path d="M4 4v16m4-16v16m4-14v14m3-15 5 14M4 8h4M4 16h4"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 11l7-7 7 7m-7-7v16"/></symbol>
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M8 8l4-4 4 4m-4-4v11M4 14v4q0 2 2 2h12q2 0 2-2v-4"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M7 18H5q-2 0-2-2V6q0-2 2-2h14q2 0 2 2v10q0 2-2 2h-7l-5 3Z"/></symbol>
+    <symbol id="doc" viewBox="0 0 24 24"><path d="M14 3H6q-1 0-1 1v16q0 1 1 1h12q1 0 1-1V8l-5-5v5h5M9 12h6m-6 4h4"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2m-5 4v3"/><rect x="4" y="10" width="16" height="11" rx="2"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 5V4q0-1-1-1H5Q3 3 3 5v10q0 1 2 1"/></symbol>
+  </svg>
+  <button id="shade" aria-label="收起会话列表" hidden></button>
+  <aside id="sidebar" aria-label="会话">
+    <div class="brand"><img src="/web/mark.svg" alt=""><strong>掌柜智库</strong>
+      <button id="hide" class="icon" aria-label="隐藏会话列表"><svg><use href="#panel"/></svg></button>
+    </div>
+    <button id="new"><svg><use href="#add"/></svg>新建会话</button>
+    <div class="label">最近会话</div>
+    <nav id="threads" aria-label="最近会话"></nav>
+    <div class="account"><span class="status"></span><span id="state" role="status">连接中</span><span class="edition">R02</span></div>
+  </aside>
+  <main>
+    <header>
+      <button class="icon" id="show" aria-label="打开会话列表"><svg><use href="#panel"/></svg></button>
+      <span id="name">新会话</span>
+      <button id="library"><svg><use href="#books"/></svg>资料库<span id="amount">…</span></button>
+    </header>
+    <div id="scroll">
+      <div id="welcome">
+        <img src="/web/manual.svg" alt="" width="204" height="142">
+        <h1 id="greeting">想了解哪件商品？</h1>
+        <p id="hint" role="status">正在读取本机资料库…</p>
+        <button id="begin" class="solid" hidden><svg><use href="#upload"/></svg><span>导入资料</span></button>
+      </div>
+      <div id="messages" role="log" aria-label="问答记录"></div>
+    </div>
+    <footer>
+      <form id="composer">
+        <textarea id="question" aria-label="输入问题" rows="1" maxlength="512" placeholder="输入商品名称、型号或问题…" required></textarea>
+        <div class="tools">
+          <button type="button" id="attach" aria-label="添加资料"><svg><use href="#add"/></svg>添加资料</button>
+          <span id="shortcut">Enter 发送　Shift + Enter 换行</span>
+          <button id="send" aria-label="发送问题" disabled><svg><use href="#arrow"/></svg></button>
+        </div>
+      </form>
+      <small><svg><use href="#lock"/></svg>资料仅保存在本机，回答取自资料原文</small>
+    </footer>
+  </main>
+  <dialog id="vault" aria-labelledby="vaultTitle">
+    <div class="bar">
+      <h2 id="vaultTitle">商品资料库</h2>
+      <button type="button" class="icon" id="exit" aria-label="关闭资料库"><svg><use href="#close"/></svg></button>
+    </div>
+    <div id="catalog">
+      <div class="row"><p id="summary"></p><button class="solid" id="more"><svg><use href="#upload"/></svg>导入资料</button></div>
+      <div id="files"></div>
+    </div>
+    <form id="importer" hidden>
+      <label for="product">商品名称或型号</label>
+      <input id="product" maxlength="80" required autocomplete="off">
+      <label for="file">资料文件</label>
+      <input id="file" type="file" accept=".md,.txt,text/plain,text/markdown" required>
+      <p>支持 UTF-8 编码的 TXT 或 Markdown，最多 15 万字。请仅导入有权使用的资料。</p>
+      <label for="title">资料标题</label>
+      <input id="title" maxlength="100" required autocomplete="off">
+      <p id="notice" role="alert"></p>
+      <div class="row buttons">
+        <button type="button" id="cancel">返回资料库</button>
+        <button id="submit" class="solid">确认导入</button>
+      </div>
+    </form>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <noscript>请启用 JavaScript 使用商品问答。</noscript>
+</body>
+</html>

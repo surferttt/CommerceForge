@@ -1,0 +1,25 @@
+# 输入为本机密码文件和映射端口。
+# 输出为专用数据库及持久卷。
+# 位置为本地部署。
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: forge
+      POSTGRES_USER: forge
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    ports:
+      - "127.0.0.1:${R02_PG_PORT:-55439}:5432"
+    volumes:
+      - index_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "forge", "-d", "forge"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+secrets:
+  db_password:
+    file: ./.state/pg.pass
+volumes:
+  index_data:

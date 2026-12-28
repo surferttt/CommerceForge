@@ -1,0 +1,8 @@
+<!-- 输入为书页和货架的几何形状。 -->
+<!-- 输出为掌柜智库标识。 -->
+<!-- 位置为本地站点图标。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
+  <rect width="36" height="36" rx="11" fill="#bdebd4"/>
+  <path d="M6 9q7-1 11 3v16q-5-4-11-3zm24 0q-7-1-11 3v16q5-4 11-3z" fill="#18473d"/>
+  <path d="M10 8v9l2.3-1.6L15 18V9" fill="#edb761"/>
+</svg>

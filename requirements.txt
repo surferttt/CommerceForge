@@ -1,0 +1,7 @@
+# 输入为Python 3.12 环境。
+# 输出为直接运行依赖。
+# 位置为安装清单。
+fastapi==0.115.6
+uvicorn==0.34.0
+pydantic>=2.10,<3
+psycopg[binary]==3.2.3

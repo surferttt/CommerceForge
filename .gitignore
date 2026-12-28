@@ -1,0 +1,16 @@
+# 输入为本地运行文件。
+# 输出为Git 排除规则。
+# 位置为根目录。
+.state/
+.env*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+*.dump
+*.sql.gz
+*.md.bak
+.ruff_cache/
+.pytest_cache/
+output/
